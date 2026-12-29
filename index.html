@@ -44,8 +44,12 @@
       <section class="card">
         <h2 class="ch">Terres du DOC</h2>
         <label class="chk"><input type="checkbox" id="showPcl" checked autocomplete="off"> Afficher les terres de conservation</label>
-        <div class="legrow"><span class="sw" style="background:#2a9d8f"></span><span>Freedom camping permis, même non-SC, sauf panneau contraire</span></div>
+        <div class="legrow"><span class="sw" style="background:#2a9d8f"></span><span>Possible même non-SC, à vérifier sur place</span></div>
+        <div class="legrow"><span class="sw" style="background:#ef8f00"></span><span>Parc national ou zone de faune : à vérifier, souvent interdit</span></div>
         <div class="legrow"><span class="sw" style="background:#8e5ea2"></span><span>Réserve : freedom camping interdit, sauf site désigné</span></div>
+        <div class="legrow"><span class="sw" style="background:#c62828"></span><span>Interdit aux non-SC par le DOC</span></div>
+        <p class="small muted">Une zone verte n’est pas une autorisation : elle peut être sans accès, et certaines interdictions n’ont pas de panneau.</p>
+        <p class="status" id="banStatus">Chargement des zones interdites…</p>
         <p class="status" id="pclStatus">Zoomez sur une région pour les afficher.</p>
       </section>
 
@@ -75,7 +79,7 @@
           <li>Le panneau sur place prime toujours sur la carte.</li>
           <li>Les sites non-SC ont souvent 2 à 6 places et 1 à 3 nuits max.</li>
           <li>Certains sites ferment l’été (côte de Tutukaka) ou l’hiver (Selwyn).</li>
-          <li>Terres de conservation (DOC) : freedom camping permis même non-SC, sauf panneaux, mais interdit dans les réserves du DOC.</li>
+          <li>Terres de conservation (DOC) : freedom camping possible même non-SC, sauf interdiction locale. Interdit dans les réserves, et souvent près des routes dans les parcs nationaux.</li>
           <li>Positions des sites non-SC approximatives : vérifier avec le lien Google Maps.</li>
         </ul>
       </details>
@@ -104,6 +108,6 @@
 <script src="leaflet.js?v=7"></script>
 <script src="ta.js?v=7"></script>
 <script src="data.js?v=7"></script>
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

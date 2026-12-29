@@ -5,6 +5,7 @@ Carte interactive (Leaflet) des endroits où dormir avec un van **non certifié 
 - règles de freedom camping pour les 67 districts (rouge : aucun site municipal ; orange : quelques sites désignés) ;
 - sites désignés pour les non-SC, gratuits (vert) ou payants / sur don (bleu), avec conditions, lien Google Maps et source officielle ;
 - campings du DOC (données ouvertes du DOC, chargées en direct), avec catégorie, prix indicatif, lien Google Maps et page DOC ;
+- terres du DOC par statut (vert : possible, à vérifier ; orange : parc national ou zone de faune, à vérifier ; violet : réserve, interdit) et zones interdites ou restreintes par le DOC (données ouvertes, chargées en direct) ;
 - campings gérés par un conseil (OpenStreetMap via Overpass, chargés en direct), avec lien Google Maps et site internet quand il existe ;
 - recherche par nom de site.
 

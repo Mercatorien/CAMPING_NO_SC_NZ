@@ -19,7 +19,7 @@ const KIND = {
   site: { label: 'Site de freedom camping ouvert aux non-SC', shape: 'circle', on: true },
   doc:  { label: 'Camping du DOC', shape: 'triangle', on: true },
   muni: { label: 'Camping municipal', shape: 'square', on: true },
-  ban:  { label: 'Zone interdite même en SC (DOC)', shape: 'cross', on: false }
+  ban:  { label: 'Interdit aux non-SC (liste du DOC, visible en zoomant)', shape: 'cross', on: true }
 };
 function svgShape(shape, color, size = 18) {
   const s = size, h = s / 2, st = 'stroke="#fff" stroke-width="2"';
@@ -82,7 +82,11 @@ function addItem(o) {
   ITEMS.push(o);
   return o;
 }
-const visible = o => KIND[o.kind].on && (o.kind === 'ban' || PRICE[o.price].on);
+const BAN_MINZOOM = 9; // en dessous, les croix masqueraient les lieux où dormir
+let liveBans = false;   // liste du DOC chargée : remplace les zones interdites saisies à la main
+const visible = o => KIND[o.kind].on && (o.kind === 'ban'
+  ? !(o.manual && liveBans) && (o.pinned || map.getZoom() >= BAN_MINZOOM)
+  : PRICE[o.price].on);
 let refreshTimer = null;
 function refresh() {
   clearTimeout(refreshTimer);
@@ -90,7 +94,7 @@ function refresh() {
     let n = 0;
     for (const o of ITEMS) {
       const v = visible(o), has = pointGroup.hasLayer(o.marker);
-      if (v) n++;
+      if (v && o.kind !== 'ban') n++;
       if (v && !has) o.marker.addTo(pointGroup); else if (!v && has) pointGroup.removeLayer(o.marker);
     }
     const anyPrice = Object.values(PRICE).some(p => p.on);
@@ -137,7 +141,7 @@ function drawSites() {
   for (const [la, lo, t, n, txt, s, pr] of P) {
     const d = distOf(la, lo);
     if (t === 'x') {
-      addItem({ kind: 'ban', price: null, name: n, sub: 'Zone interdite', latlng: [la, lo],
+      addItem({ kind: 'ban', manual: s === 'docp', price: null, name: n, sub: 'Zone interdite', latlng: [la, lo],
         html: `<div class="pop"><h3>${esc(n)}</h3><div class="price" style="color:#15181c">Interdit, même en self-contained</div><div>${esc(txt)}</div><div class="links">${S[s] ? linkBtn(S[s][1], 'Source officielle') : ''}</div></div>` });
       continue;
     }
@@ -208,12 +212,22 @@ const PCL_URL = 'https://services1.arcgis.com/3JjYDyG3oajxU6HO/ArcGIS/rest/servi
 const PCL_MINZOOM = 9;
 const pclRenderer = L.canvas({ padding: .3 });
 const pclGroup = L.layerGroup().addTo(map);
-const pclSeen = new Set();
+const pclSeen = new Map(); // OBJECTID -> { tol, layer }
 const pclStatus = document.getElementById('pclStatus');
-const pclStyle = t => t === 'Reserve'
-  ? { color: '#6d3f85', weight: .8, fillColor: '#8e5ea2', fillOpacity: .3 }
-  : { color: '#1f7469', weight: .8, fillColor: '#2a9d8f', fillOpacity: .3 };
-const TYPE_FR = { 'Conservation Area': 'Zone de conservation', 'National Park': 'Parc national', 'Reserve': 'Réserve', 'Marginal Strip': 'Bande riveraine (marginal strip)', 'Wildlife Area': 'Zone de faune sauvage' };
+// Le service renvoie des codes (RESERVE, NATIONAL_PARK…) et non des libellés : on normalise.
+const typeKey = t => String(t || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+const PCL_OK    = { color: '#1f7469', fill: '#2a9d8f', msg: 'Possible même non-SC, à vérifier sur place' };
+const PCL_CHECK = { color: '#a85f00', fill: '#ef8f00', msg: 'À vérifier auprès du DOC : règles propres au lieu' };
+const PCL_NO    = { color: '#6d3f85', fill: '#8e5ea2', msg: 'Freedom camping interdit, sauf site désigné' };
+const PCL_TYPE = {
+  CONSERVATION_AREA: { fr: 'Zone de conservation', st: PCL_OK },
+  MARGINAL_STRIP:    { fr: 'Bande riveraine (marginal strip)', st: PCL_OK },
+  NATIONAL_PARK:     { fr: 'Parc national', st: { ...PCL_CHECK, msg: 'Parc national : souvent interdit près des routes, hors camping désigné' } },
+  WILDLIFE_AREA:     { fr: 'Zone de faune sauvage', st: PCL_CHECK },
+  RESERVE:           { fr: 'Réserve', st: PCL_NO }
+};
+const pclType = t => PCL_TYPE[typeKey(t)] || { fr: String(t || 'Type inconnu'), st: PCL_CHECK }; // type inconnu : jamais vert
+const pclStyle = t => { const { st } = pclType(t); return { color: st.color, weight: .8, fillColor: st.fill, fillOpacity: .3 }; };
 let pclToken = 0, pclTimer = null;
 async function loadPcl() {
   const show = document.getElementById('showPcl').checked;
@@ -226,7 +240,7 @@ async function loadPcl() {
   try {
     while (more && token === pclToken) {
       const params = new URLSearchParams({
-        where: "Type <> 'Marine Area'", outFields: 'OBJECTID,Name,Type,Section', returnGeometry: 'true',
+        where: "Type <> 'MARINE_AREA'", outFields: 'OBJECTID,Name,Type,Section', returnGeometry: 'true',
         geometry: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map(v => v.toFixed(4)).join(','),
         geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects', outSR: '4326',
         maxAllowableOffset: tol.toFixed(6), geometryPrecision: '5', resultOffset: offset, resultRecordCount: 1000, f: 'geojson'
@@ -235,19 +249,20 @@ async function loadPcl() {
       if (!r.ok) throw 0;
       const g = await r.json();
       const fid = f => f.id ?? f.properties?.OBJECTID ?? null;
-      const feats = (g.features || []).filter(f => f.geometry && fid(f) !== null && !pclSeen.has(fid(f)));
-      feats.forEach(f => pclSeen.add(fid(f)));
+      const feats = (g.features || []).filter(f => f.geometry && fid(f) !== null && !(pclSeen.get(fid(f))?.tol <= tol * 1.9));
+      // au zoom, on remplace les contours simplifiés par des contours plus précis
+      feats.forEach(f => { const old = pclSeen.get(fid(f)); if (old) pclGroup.removeLayer(old.layer); });
       if (feats.length) {
-        L.geoJSON({ type: 'FeatureCollection', features: feats }, {
+        for (const feat of feats) pclSeen.set(fid(feat), { tol, layer: L.geoJSON(feat, {
           renderer: pclRenderer,
           style: f => pclStyle(f.properties.Type),
           onEachFeature: (f, l) => {
-            const p = f.properties, res = p.Type === 'Reserve';
-            l.bindPopup(`<div class="pop"><h3>${esc(p.Name || 'Terre du DOC')}</h3><div class="price" style="color:${res ? '#6d3f85' : '#1f7469'}">${res ? 'Freedom camping interdit, sauf site désigné' : 'Freedom camping permis, même non-SC, sauf panneau contraire'}</div>
-              <div class="meta">${esc(TYPE_FR[p.Type] || p.Type || '')}${p.Section ? ' · ' + esc(p.Section) : ''}</div>
+            const p = f.properties, t = pclType(p.Type);
+            l.bindPopup(`<div class="pop"><h3>${esc(p.Name || 'Terre du DOC')}</h3><div class="price" style="color:${t.st.color}">${esc(t.st.msg)}</div>
+              <div class="meta">${esc(t.fr)}</div>
               <div class="small">Vérifiez toujours les panneaux sur place et la <a href="https://www.doc.govt.nz/parks-and-recreation/places-to-stay/freedom-camping/prohibited-conservation-areas" target="_blank" rel="noopener">liste des zones interdites du DOC</a>.</div></div>`, { maxWidth: 300 });
           }
-        }).addTo(pclGroup);
+        }).addTo(pclGroup) });
         added += feats.length;
       }
       more = !!(g.properties && g.properties.exceededTransferLimit) || (g.exceededTransferLimit === true);
@@ -261,12 +276,64 @@ async function loadPcl() {
 }
 map.on('moveend', () => { clearTimeout(pclTimer); pclTimer = setTimeout(loadPcl, 350); });
 document.getElementById('showPcl').addEventListener('change', e => {
-  if (e.target.checked) { pclGroup.addTo(map); loadPcl(); } else map.removeLayer(pclGroup);
+  if (e.target.checked) { pclGroup.addTo(map); banGroup.addTo(map); loadPcl(); } else { map.removeLayer(pclGroup); map.removeLayer(banGroup); }
 });
 pclGroup.setZIndex && pclGroup.setZIndex(1);
 
+// ---------- zones interdites ou restreintes par le DOC (données ouvertes, en direct) ----------
+const BAN_URL = 'https://services1.arcgis.com/3JjYDyG3oajxU6HO/ArcGIS/rest/services/DOC_FreedomCampingSites/FeatureServer/0/query';
+map.createPane('ban').style.zIndex = 410; // au-dessus des terres du DOC, sous les symboles
+const banRenderer = L.svg({ pane: 'ban' });
+const banGroup = L.layerGroup().addTo(map);
+// Restriction qui exclut un van non-SC : « self-contained only » ou « tentes seulement »
+const excludesNonSC = p => {
+  if (!/^restricted$/i.test((p.Site_Category_Type || '').trim())) return true; // Prohibited ou valeur inconnue : prudence
+  const c = [p.Condition_1, p.Condition_2, p.Condition_3, p.Condition_4].filter(Boolean).join(' | ');
+  return !c || /tent(s|ing)?\s+only/i.test(c) || (/self[\s-]*contained/i.test(c) && !/non[\s-]*self/i.test(c));
+};
+async function loadBans() {
+  const status = document.getElementById('banStatus');
+  try {
+    let offset = 0, more = true; const feats = [];
+    while (more) {
+      const r = await fetch(BAN_URL + '?' + new URLSearchParams({ where: '1=1',
+        outFields: 'OBJECTID,Name,Site_Category_Type,Condition_1,Condition_2,Condition_3,Condition_4',
+        outSR: '4326', maxAllowableOffset: '0.00005', geometryPrecision: '5', resultOffset: offset, resultRecordCount: 1000, f: 'geojson' }));
+      if (!r.ok) throw 0;
+      const g = await r.json();
+      if (!g.features) throw 0;
+      feats.push(...g.features);
+      more = g.features.length > 0 && !!(g.properties?.exceededTransferLimit || g.exceededTransferLimit);
+      offset += g.features.length;
+    }
+    if (!feats.length) throw 0;
+    for (const f of feats) {
+      if (!f.geometry) continue;
+      const p = f.properties, no = excludesNonSC(p), col = no ? '#c62828' : '#a85f00', name = p.Name || 'Zone du DOC';
+      const banned = /^prohibited$/i.test((p.Site_Category_Type || '').trim());
+      const title = banned ? 'Freedom camping interdit, même en self-contained' : no ? 'Interdit aux vans non-SC' : 'Autorisé sous conditions';
+      const conds = [p.Condition_1, p.Condition_2, p.Condition_3, p.Condition_4].filter(Boolean);
+      const html = `<div class="pop"><h3>${esc(name)}</h3><div class="price" style="color:${col}">${title}</div>
+        ${conds.length ? `<div class="small">Conditions (DOC) : ${conds.map(esc).join(' ; ')}</div>` : ''}
+        <div class="links">${linkBtn(S.docp[1], 'Liste du DOC')}</div></div>`;
+      const poly = L.geoJSON(f, { pane: 'ban', renderer: banRenderer, style: { color: col, weight: 2, dashArray: '5 4', fillColor: col, fillOpacity: .35 } })
+        .bindPopup(html, { maxWidth: 300 }).addTo(banGroup);
+      if (no) addItem({ kind: 'ban', price: null, name, sub: title, latlng: poly.getBounds().getCenter(), html });
+    }
+    liveBans = true;
+    status.textContent = `${feats.length} zones interdites ou restreintes chargées.`;
+    refresh();
+  } catch (e) {
+    console.warn('BAN', e);
+    status.textContent = 'Zones interdites du DOC indisponibles : ne vous fiez pas aux zones vertes, consultez la liste du DOC.';
+  }
+}
+loadBans();
+map.on('zoomend', refresh);
+
 // ---------- ouvrir un lieu (recherche, liste proche) ----------
 function reveal(o) {
+  if (o.kind === 'ban') o.pinned = true;
   if (!KIND[o.kind].on) { KIND[o.kind].on = true; kindsBox.querySelector(`[data-kind="${o.kind}"]`).checked = true; }
   if (o.price && !PRICE[o.price].on) { PRICE[o.price].on = true; pricesBox.querySelector(`[data-p="${o.price}"]`).setAttribute('aria-pressed', 'true'); }
   if (!pointGroup.hasLayer(o.marker)) o.marker.addTo(pointGroup);
@@ -283,7 +350,7 @@ const dotFor = o => `<span class="shape">${svgShape(KIND[o.kind].shape, o.price 
 q.addEventListener('input', () => {
   const v = norm(q.value.trim());
   if (v.length < 2) { results.hidden = true; return; }
-  const hits = ITEMS.filter(s => norm(s.name).includes(v)).slice(0, 30);
+  const hits = ITEMS.filter(s => !(s.manual && liveBans) && norm(s.name).includes(v)).slice(0, 30);
   results.innerHTML = hits.length ? hits.map(h => `<li><button data-i="${ITEMS.indexOf(h)}">${dotFor(h)}<span>${esc(h.name)}<small>${esc(h.sub)}</small></span></button></li>`).join('') : '<li class="hint" style="padding:8px 12px">Aucun résultat</li>';
   results.hidden = false;
 });
@@ -295,7 +362,7 @@ results.addEventListener('click', e => {
 
 // ---------- sources ----------
 document.getElementById('src').innerHTML = Object.values(S).map(([t, u]) => `<li><a href="${u}" target="_blank" rel="noopener">${esc(t)}</a></li>`).join('') +
-  '<li><a href="https://catalogue.data.govt.nz/dataset/doc-campsites4" target="_blank" rel="noopener">DOC · Campsites (données ouvertes)</a></li><li><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></li>';
+  '<li><a href="https://catalogue.data.govt.nz/dataset/doc-campsites4" target="_blank" rel="noopener">DOC · Campsites (données ouvertes)</a></li><li><a href="https://catalogue.data.govt.nz/dataset/doc-freedom-camping-sites" target="_blank" rel="noopener">DOC · Freedom Camping Sites (données ouvertes)</a></li><li><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></li>';
 
 // ---------- panneau (tiroir sur téléphone) ----------
 const side = document.getElementById('side'), tog = document.getElementById('toggle'), openBtn = document.getElementById('openSheet');
